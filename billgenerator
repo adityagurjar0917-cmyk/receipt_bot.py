@@ -1,0 +1,164 @@
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import (
+    ApplicationBuilder, CommandHandler, MessageHandler, CallbackQueryHandler,
+    filters, ConversationHandler, ContextTypes
+)
+from datetime import datetime, time
+import asyncio
+import random
+
+BOT_TOKEN = "8280828300:AAE7WMo_xX8ikLTqe_BiVKIYgaHhWHBh2UI"
+CHANNELS = ["@EasyMoneyWithUss", "@CyberAddy"]
+OWNER_ID = "@NottArrogant"
+
+FILES, RATE, MEMBERS, DEDUCTION, SET_TIME = range(5)
+summary_time = time(20, 0)  # Default summary time: 8:00 PM
+
+# ✅ Start command
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+
+    for channel in CHANNELS:
+        chat_member = await context.bot.get_chat_member(channel, user_id)
+        if chat_member.status not in ['member', 'administrator', 'creator']:
+            await update.message.reply_text(
+                f"🚫 *Access Denied!*\nPlease join both channels:\n{CHANNELS[0]}\n{CHANNELS[1]}",
+                parse_mode="Markdown",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("✅ I've Joined", callback_data="joined")]
+                ])
+            )
+            return ConversationHandler.END
+
+    await update.message.reply_text(
+        f"👋 *Welcome!* Let's create your receipt.\n📦 How many files did you work on?",
+        parse_mode="Markdown"
+    )
+    return FILES
+
+# ✅ Confirmation button handler
+async def joined_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    await query.message.reply_text(
+        "✅ Thanks for joining! Now send /start again to begin receipt creation."
+    )
+
+# ✅ Conversation steps
+async def files(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data['files'] = int(update.message.text)
+    await update.message.reply_text("💰 *Rate per member (₹)?*", parse_mode="Markdown")
+    return RATE
+
+async def rate(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data['rate'] = float(update.message.text)
+    await update.message.reply_text("👥 *Total members per file?*", parse_mode="Markdown")
+    return MEMBERS
+
+async def members(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data['members'] = int(update.message.text)
+    await update.message.reply_text("🔻 *Deduction per file (₹)?* Type 0 if none.", parse_mode="Markdown")
+    return DEDUCTION
+
+async def deduction(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data['deduction'] = float(update.message.text)
+
+    files = context.user_data['files']
+    rate = context.user_data['rate']
+    members = context.user_data['members']
+    deduction = context.user_data['deduction']
+
+    gross = rate * members * files
+    total_deduction = deduction * files
+    net_total = gross - total_deduction
+
+    user_id = f"USR{random.randint(10000, 99999)}"
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    receipt = (
+        f"🧾 *Receipt Summary*\n"
+        f"👤 User ID: {user_id}\n"
+        f"📅 Time: {timestamp}\n"
+        f"📦 Files: {files}\n"
+        f"💸 Rate per member: ₹{rate}\n"
+        f"👥 Members per file: {members}\n"
+        f"🔻 Deduction per file: ₹{deduction}\n"
+        f"------------------\n"
+        f"💰 Gross: ₹{gross:.2f}\n"
+        f"➖ Deduction: ₹{total_deduction:.2f}\n"
+        f"✅ *Total Amount*: ₹{net_total:.2f}\n"
+        f"🧑‍💼 Verified by: {OWNER_ID}"
+    )
+
+    with open("receipts.txt", "a", encoding="utf-8") as f:
+        f.write(receipt + "\n\n")
+
+    with open("summary_report.txt", "a", encoding="utf-8") as f:
+        f.write(f"{timestamp} | {user_id} | ₹{net_total:.2f}\n")
+
+    await update.message.reply_text(receipt, parse_mode="Markdown")
+    return ConversationHandler.END
+
+# ✅ Set summary time
+async def set_summary_time(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text("⏰ *Enter summary time in HH:MM format (24hr)*", parse_mode="Markdown")
+    return SET_TIME
+
+async def save_summary_time(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    global summary_time
+    try:
+        hour, minute = map(int, update.message.text.strip().split(":"))
+        summary_time = time(hour, minute)
+        await update.message.reply_text(f"✅ Summary time set to {summary_time.strftime('%H:%M')}")
+    except:
+        await update.message.reply_text("⚠️ Invalid format. Use HH:MM (e.g., 20:30)")
+    return ConversationHandler.END
+
+# ✅ Background summary task
+async def send_daily_summary(app):
+    while True:
+        now = datetime.now().time()
+        if now.hour == summary_time.hour and now.minute == summary_time.minute:
+            try:
+                with open("summary_report.txt", "r", encoding="utf-8") as f:
+                    summary = f.read()
+                await app.bot.send_message(chat_id=OWNER_ID, text=f"📊 *Daily Summary*\n\n{summary}", parse_mode="Markdown")
+            except Exception as e:
+                print(f"Error sending summary: {e}")
+            await asyncio.sleep(60)
+        await asyncio.sleep(30)
+
+# ✅ Cancel command
+async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text("❌ Receipt creation cancelled.")
+    return ConversationHandler.END
+
+# ✅ Startup hook
+async def on_start(app):
+    asyncio.create_task(send_daily_summary(app))
+
+# ✅ Main function
+def main():
+    app = ApplicationBuilder().token(BOT_TOKEN).build()
+
+    conv_handler = ConversationHandler(
+        entry_points=[CommandHandler('start', start)],
+        states={
+            FILES: [MessageHandler(filters.TEXT & ~filters.COMMAND, files)],
+            RATE: [MessageHandler(filters.TEXT & ~filters.COMMAND, rate)],
+            MEMBERS: [MessageHandler(filters.TEXT & ~filters.COMMAND, members)],
+            DEDUCTION: [MessageHandler(filters.TEXT & ~filters.COMMAND, deduction)],
+            SET_TIME: [MessageHandler(filters.TEXT & ~filters.COMMAND, save_summary_time)],
+        },
+        fallbacks=[CommandHandler('cancel', cancel)]
+    )
+
+    app.add_handler(conv_handler)
+    app.add_handler(CommandHandler('setsummary', set_summary_time))
+    app.add_handler(CallbackQueryHandler(joined_callback, pattern="joined"))
+    app.add_handler(CommandHandler('cancel', cancel))
+    app.post_init = on_start
+    app.run_polling()
+
+if __name__ == '__main__':
+    main()
